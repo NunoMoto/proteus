@@ -3,6 +3,7 @@ package riscv.plugins.scheduling.dynamic
 import riscv._
 import spinal.core._
 import spinal.lib._
+import riscv.plugins.prospect._
 
 case class RegisterSource(indexBits: BitCount) extends Bundle {
   val priorInstructionNext: Flow[UInt] = Flow(UInt(indexBits))
@@ -94,6 +95,7 @@ class ReservationStation(
   )
 
   private val robEntryIndex = Reg(UInt(rob.indexBits)).init(0)
+  private val instructionUnsafe = Reg(Bool()).init(False)        
 
   private object State extends SpinalEnum {
     val IDLE, WAITING_FOR_ARGS, EXECUTING, BROADCASTING_RESULT = newElement()
@@ -283,7 +285,7 @@ class ReservationStation(
       }
 
       if (pipeline.hasService[ProSpeCTService]) {
-        startExecution := baseCondition && !(branchWaiting.valid && (tnt1 || tnt2)) // TODO: what about load speculation?
+        startExecution := baseCondition && !(branchWaiting.valid && (tnt1 || tnt2) && instructionUnsafe) // TODO: what about load speculation?
       } else if (pipeline.hasService[RegisterFenceService]) {
         startExecution := baseCondition && !registerFenceWaiting
       } else {
@@ -514,6 +516,9 @@ class ReservationStation(
     val (robIndex, entryMeta) = rob.pushEntry()
 
     robEntryIndex := robIndex
+    if (pipeline.hasService[ProSpeCTService]) {
+      instructionUnsafe := issueStage.output(ProSpeCTData.UNSAFE)
+    }
 
     stateNext := State.EXECUTING
     regs.shift := True

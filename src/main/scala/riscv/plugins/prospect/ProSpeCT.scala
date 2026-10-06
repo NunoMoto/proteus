@@ -4,6 +4,11 @@ import riscv._
 import spinal.core._
 import spinal.lib._
 
+
+object ProSpeCTData {
+  object UNSAFE extends PipelineData(Bool())
+}
+
 class ProSpeCT extends Plugin[DynamicPipeline] with ProSpeCTService {
   private val CSR_PSPLOW = 0x707
   private val CSR_PSPHIGH = 0x708
@@ -56,6 +61,13 @@ class ProSpeCT extends Plugin[DynamicPipeline] with ProSpeCTService {
       pipeline.hasService[DataSpeculationService],
       "Data speculation tracking required for ProSpeCT"
     )
+    pipeline.service[DecoderService].configure { decoderConfig =>
+      decoderConfig.addDefault(ProSpeCTData.UNSAFE, True)
+      for (op <- InstructionClass.safe(pipeline.config)) {           
+        decoderConfig.addDecoding(op, Map(ProSpeCTData.UNSAFE -> False))
+      }
+    }
+
     pipeline plug new Area {
       val csrService = pipeline.service[CsrService]
       csrService.registerCsr(CSR_PSPLOW, new csrLow)
