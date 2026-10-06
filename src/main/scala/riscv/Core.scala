@@ -1,6 +1,7 @@
 package riscv
 
 import riscv.plugins._
+import riscv.plugins.prospect._
 import riscv.soc._
 import spinal.core._
 import spinal.core.sim._
@@ -336,7 +337,8 @@ object createDynamicPipeline {
           new Marker,
           new DataSpeculationTracking,
           new ControlSpeculationTracking,
-          new PipelineTaintTracking
+          new PipelineTaintTracking,
+          new ProSpeCT
         ) ++ extraPlugins
     )
 
