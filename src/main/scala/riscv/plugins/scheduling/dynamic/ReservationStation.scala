@@ -95,7 +95,13 @@ class ReservationStation(
   )
 
   private val robEntryIndex = Reg(UInt(rob.indexBits)).init(0)
-  private val instructionUnsafe = Reg(Bool()).init(False)        
+  private val instructionUnsafe = Reg(Bool()).init(False)
+
+  // ProSpeCT violation detection: high while this RS holds an unsafe instruction with a tainted
+  // operand that is blocked behind an unresolved branch (prospectBlockedBranch = that branch's ROB index)
+  val prospectBlocked = RegInit(False)
+  val prospectBlockedBranch = Reg(UInt(rob.indexBits)).init(0)
+  private val prospectBlockCount = Reg(UInt(config.isa.xlen bits)).init(0)
 
   private object State extends SpinalEnum {
     val IDLE, WAITING_FOR_ARGS, EXECUTING, BROADCASTING_RESULT = newElement()
@@ -285,7 +291,16 @@ class ReservationStation(
       }
 
       if (pipeline.hasService[ProSpeCTService]) {
-        startExecution := baseCondition && !(branchWaiting.valid && (tnt1 || tnt2) && instructionUnsafe) // TODO: what about load speculation?
+        val prospectBlocking = branchWaiting.valid && (tnt1 || tnt2) && instructionUnsafe
+        startExecution := baseCondition && !prospectBlocking // TODO: what about load speculation?
+
+        when(baseCondition && prospectBlocking) {
+          when(!prospectBlocked) {
+            prospectBlockCount := prospectBlockCount + 1
+          }
+          prospectBlocked := True
+          prospectBlockedBranch := branchWaiting.payload
+        }
       } else if (pipeline.hasService[RegisterFenceService]) {
         startExecution := baseCondition && !registerFenceWaiting
       } else {
@@ -306,6 +321,10 @@ class ReservationStation(
 
   def build(): Unit = {
     meta.build()
+
+    when(state =/= State.WAITING_FOR_ARGS && stateNext =/= State.WAITING_FOR_ARGS) {
+      prospectBlocked := False
+    }
 
     cdbWaitingNext := cdbWaiting
     dispatchWaitingNext := dispatchWaiting
