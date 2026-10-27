@@ -95,7 +95,9 @@ class ReservationStation(
   )
 
   private val robEntryIndex = Reg(UInt(rob.indexBits)).init(0)
-  private val instructionUnsafe = Reg(Bool()).init(False)
+  // Next wire so the arrival cycle sees the incoming instruction's bit (same pattern as meta.*Next)
+  private val instructionUnsafeNext = Bool()
+  private val instructionUnsafe = RegNext(instructionUnsafeNext).init(False)
 
   // ProSpeCT violation detection: high while this RS holds an unsafe instruction with a tainted
   // operand that is blocked behind an unresolved branch (prospectBlockedBranch = that branch's ROB index)
@@ -154,6 +156,7 @@ class ReservationStation(
 
     val rs1Tainted = Bool()
     val rs2Tainted = Bool()
+    val currentUnsafe = Bool()
     if (!pipeline.hasService[PipelineTaintService]) {
       rs1Tainted := False
       rs2Tainted := False
@@ -183,6 +186,7 @@ class ReservationStation(
         rs1Tainted := meta.rs1.tainted
         rs2Tainted := meta.rs2.tainted
       }
+      currentUnsafe := instructionUnsafe
     } otherwise {
       currentRs1Prior := meta.rs1.priorInstructionNext
       currentRs2Prior := meta.rs2.priorInstructionNext
@@ -201,6 +205,7 @@ class ReservationStation(
         rs1Tainted := meta.rs1.taintedNext
         rs2Tainted := meta.rs2.taintedNext
       }
+      currentUnsafe := instructionUnsafeNext
     }
 
     pipeline.serviceOption[ControlSpeculationService] foreach { spec =>
@@ -291,7 +296,7 @@ class ReservationStation(
       }
 
       if (pipeline.hasService[ProSpeCTService]) {
-        val prospectBlocking = branchWaiting.valid && (tnt1 || tnt2) && instructionUnsafe
+        val prospectBlocking = branchWaiting.valid && (tnt1 || tnt2) && currentUnsafe
         startExecution := baseCondition && !prospectBlocking // TODO: what about load speculation?
 
         when(baseCondition && prospectBlocking) {
@@ -321,6 +326,7 @@ class ReservationStation(
 
   def build(): Unit = {
     meta.build()
+    instructionUnsafeNext := instructionUnsafe
 
     when(state =/= State.WAITING_FOR_ARGS && stateNext =/= State.WAITING_FOR_ARGS) {
       prospectBlocked := False
@@ -536,7 +542,7 @@ class ReservationStation(
 
     robEntryIndex := robIndex
     if (pipeline.hasService[ProSpeCTService]) {
-      instructionUnsafe := issueStage.output(ProSpeCTData.UNSAFE)
+      instructionUnsafeNext := issueStage.output(ProSpeCTData.UNSAFE)
     }
 
     stateNext := State.EXECUTING
