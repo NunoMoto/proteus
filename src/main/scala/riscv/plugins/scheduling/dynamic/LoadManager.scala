@@ -107,7 +107,14 @@ class LoadManager(
       discardResult := False
     }
 
-    when(rob.softResetThisCycle && state === State.EXECUTING) {
+    // Don't mark the result for discarding if the load completes this very cycle. The resulting load value is
+    // broadcast below anyway (discardResult is a register, so the flag would only update next cycle). 
+    // Setting it here would leave discardResult stuck at True after the load instruction goes idle
+    // which means that the next load instruction would be discarded because of the flag
+    // -> other instructions that depend on this stalls and processor gets stuck
+    when(
+      rob.softResetThisCycle && state === State.EXECUTING && !loadStage.arbitration.isDone
+    ) {
       when(
         rob.relativeIndexForAbsolute(storedMessage.robIndex) > rob.relativeIndexForAbsolute(
           rob.currentSoftResetTrigger.payload
