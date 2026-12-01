@@ -2,6 +2,7 @@ package riscv.plugins.scheduling.dynamic
 
 import riscv._
 import spinal.core._
+import spinal.lib.Flow
 
 class Scheduler()(implicit config: DynamicPipelineConfig)
     extends Plugin[DynamicPipeline]
@@ -112,6 +113,30 @@ class Scheduler()(implicit config: DynamicPipelineConfig)
 
         context.otherwise {
           issueStage.arbitration.isStalled := True
+        }
+      }
+
+      // ProSpeCT: flush behind the oldest branch that an unsafe instruction is blocked on. This has
+      // to come after the CDB and dispatch logic so its lastSpeculativeCFInstruction update wins.
+      if (pipeline.hasService[ProSpeCTService]) {
+        val noBranch = Flow(UInt(rob.indexBits))
+        noBranch.setIdle()
+
+        val blockedBranch = reservationStations.foldLeft(noBranch) { (oldest, rs) =>
+          val next = Flow(UInt(rob.indexBits))
+          next := oldest
+          when(
+            rs.prospectBlockActive && (!oldest.valid || rob.relativeIndexForAbsolute(
+              rs.prospectBlockedBranch
+            ) < rob.relativeIndexForAbsolute(oldest.payload))
+          ) {
+            next.push(rs.prospectBlockedBranch)
+          }
+          next
+        }
+
+        when(blockedBranch.valid) {
+          rob.prospectFlush(blockedBranch.payload)
         }
       }
     }

@@ -116,6 +116,9 @@ class ReservationStation(
   private val stateNext = State()
   private val state = RegNext(stateNext).init(State.IDLE)
 
+  // prospectBlocked is cleared one cycle late since it's a register, while this is only high while the block is still current
+  val prospectBlockActive: Bool = prospectBlocked && state === State.WAITING_FOR_ARGS
+
   private val cdbWaitingNext, dispatchWaitingNext = Bool()
   private val cdbWaiting = RegNext(cdbWaitingNext).init(False)
   private val dispatchWaiting = RegNext(dispatchWaitingNext).init(False)

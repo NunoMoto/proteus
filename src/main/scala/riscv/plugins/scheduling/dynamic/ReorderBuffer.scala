@@ -13,6 +13,7 @@ case class RobEntry(retirementRegisters: DynBundle[PipelineData[Data]])(implicit
   val willCdbUpdate = Bool()
   val invalidated = Bool()
   val preventSsb = Bool()
+  val prospectFlushed = Bool() // ProSpeCT already flushed behind this (unresolved) branch once
 
   override def clone(): RobEntry = {
     RobEntry(retirementRegisters)
@@ -79,6 +80,8 @@ class ReorderBuffer(
   private val hardResetThisCycle = False
   val newestAtSoftReset = Reg(UInt(indexBits))
   val softResetTrigger = Reg(Flow(UInt(indexBits)))
+  // ProSpeCT: the pending soft reset was started by prospectFlush (the branch itself is unresolved)
+  private val softResetFromProspect = Reg(Bool()).init(False)
   val currentSoftResetTrigger = Flow(UInt(indexBits))
   currentSoftResetTrigger.setIdle()
   val currentCdbUpdate = Flow(UInt(indexBits))
@@ -87,6 +90,12 @@ class ReorderBuffer(
   currentCdbSoftReset := False
   val currentRdbUpdate = Flow(UInt(indexBits))
   currentRdbUpdate.setIdle()
+
+  // ProSpeCT flush bookkeeping: regular (non-ProSpeCT) soft flushes and CDB messages in this cycle
+  private val regularSoftFlushThisCycle = False
+  private val currentCdbMessage = Flow(UInt(indexBits))
+  currentCdbMessage.setIdle()
+  private val prospectFlushCounter = Reg(UInt(config.isa.xlen bits)).init(0)
 
   val pushInCycle = Bool()
   pushInCycle := False
@@ -171,17 +180,27 @@ class ReorderBuffer(
     }
   }
 
-  private def softFlush(lastCorrectId: UInt, nextPc: UInt): Bool = {
+  private def softFlush(lastCorrectId: UInt, nextPc: UInt, fromProspect: Boolean = false): Bool = {
     val ret = False
+    // the branch of a pending prospect flush may still correct itself: everything younger than it is
+    // invalidated again, so the new trigger covers the old flushed region
+    val replacesProspectReset = softResetTrigger.valid && softResetFromProspect && softResetTrigger.payload === lastCorrectId
     // prevent flushes caused by transient instructions
-    when(!robEntries(lastCorrectId).invalidated && !hardResetThisCycle && !softResetTrigger.valid) {
+    when(
+      !robEntries(lastCorrectId).invalidated && !hardResetThisCycle &&
+        (!softResetTrigger.valid || replacesProspectReset)
+    ) {
       // this is fine, because fences are always the last instruction in the ROB (cannot insert anything else while it's present)
       fenceDetected := False
 
       softResetThisCycle := True
+      if (!fromProspect) {
+        regularSoftFlushThisCycle := True
+      }
       softResetTrigger.push(lastCorrectId)
       currentSoftResetTrigger.push(lastCorrectId)
       newestAtSoftReset := newestIndex
+      softResetFromProspect := Bool(fromProspect)
 
       // set fetch PC to correct next PC (even if it was predicted as something else) and invalidate issuepipeline stages
       pipeline.issuePipeline.service[JumpService].jump(nextPc)
@@ -211,6 +230,38 @@ class ReorderBuffer(
       softFlushCounter := softFlushCounter + 1
 
       ret := True
+    }
+    ret
+  }
+
+  /** ProSpeCT: an unsafe instruction with a tainted operand is blocked behind the unresolved branch
+    * branchId. Squash everything younger than the branch and restart fetch at the predicted target
+    * (the instruction that was pushed right after the branch). Only done once per branch, and only
+    * when no regular soft flush happens in the same cycle.
+    */
+  def prospectFlush(branchId: UInt): Bool = {
+    val ret = False
+    val branch = robEntries(branchId)
+    val branchResolving = currentCdbMessage.valid && currentCdbMessage.payload === branchId
+
+    // branchId + 1 must also be in flight: we refetch from its PC, and if branchId is the newest
+    // entry that slot is stale. (branchId itself can be a stale/aliased index whose slot was reused
+    // by a non-branch; refetching from the real successor's PC is still architecturally correct.)
+    when(
+      isValidAbsoluteIndex(branchId) && isValidAbsoluteIndex(branchId + 1) &&
+        !branch.cdbUpdated && !branchResolving &&
+        !branch.prospectFlushed && !regularSoftFlushThisCycle
+    ) {
+      val predictedPc = robEntries(branchId + 1).registerMap
+        .elementAs[UInt](pipeline.data.PC.asInstanceOf[PipelineData[Data]])
+
+      when(softFlush(branchId, predictedPc, fromProspect = true)) {
+        branch.prospectFlushed := True
+        // the branch is still unresolved, so everything fetched after the flush depends on it
+        lastSpeculativeCFInstruction.push(branchId)
+        prospectFlushCounter := prospectFlushCounter + 1
+        ret := True
+      }
     }
     ret
   }
@@ -383,6 +434,8 @@ class ReorderBuffer(
   }
 
   override def onCdbMessage(cdbMessage: CdbMessage): Unit = {
+    currentCdbMessage.push(cdbMessage.robIndex)
+
     // TODO: the PSF update logic is probably way too complicated...
     if (config.stlSpec && config.addressBasedPsf) {
       when(pipeline.service[DataSpeculationService].isPsfSpeculative(cdbMessage.metadata)) {
