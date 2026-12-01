@@ -233,6 +233,12 @@ object InstructionClass {
         SLLW, SRLW, SRAW, SLLIW, SRLIW, SRAIW)
   }
 
-  def safe(implicit config: Config): Seq[MaskedLiteral] =
-    safeBase ++ (if (config.isa.xlen == 64) safe64 else safe32)
+  // Zkt: the MulDiv multiplier always takes xlen + 1 steps; division is excluded (early exit on 0)
+  val safeMul = { import Opcodes._; Seq(MUL, MULH, MULHSU, MULHU) }
+
+  def safe(hasMul: Boolean)(implicit config: Config): Seq[MaskedLiteral] = {
+    val is64 = config.isa.xlen == 64
+    val mul = if (!hasMul) Seq() else if (is64) safeMul :+ Opcodes64.MULW else safeMul
+    safeBase ++ (if (is64) safe64 else safe32) ++ mul
+  }
 }
